@@ -1,0 +1,29 @@
+---
+import { dictionaries } from '../lib/payouts/i18n'
+import Base from '../layouts/Base.astro'
+import '../styles/payouts.css'
+---
+<Base title="Stripe Global Payouts demo — paying suppliers worldwide" description="Simulate supplier onboarding, currency conversion and payments to five countries from one Stripe financial account.">
+  <main class="payouts wrap">
+    <header><a href="https://www.serpean.dev" lang="en">by Sergio Pérez</a><a href="https://github.com/serpean/stripe-global-payouts-demo">GitHub ↗</a><span id="mode"></span><div id="languages"></div></header>
+    <section id="intro">
+      <h1 class="display">{dictionaries.en.product} <span>— {dictionaries.en.title}</span></h1>
+      <p>{dictionaries.en.intro}</p>
+    </section>
+    <div id="metrics"></div>
+    <div class="board">
+      <section id="suppliers"></section>
+      <section id="composer"></section>
+    </div>
+    <div class="board history">
+      <section id="payments"></section>
+      <section id="events"></section>
+    </div>
+    <footer id="foot"></footer>
+    <dialog aria-labelledby="heading"></dialog>
+    <div class="sr" role="status" aria-live="polite" aria-atomic="true" id="live"></div>
+  </main>
+  <script>
+    import '../scripts/payouts'
+  </script>
+</Base>
