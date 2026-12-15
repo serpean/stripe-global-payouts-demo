@@ -6,7 +6,13 @@ Northwind Supply Co., a fictional US company, pays suppliers in Mexico, the UK, 
 
 ## Screenshots
 
-<!-- Add image links for the desktop dashboard, mobile onboarding and batch history. -->
+**Live preview (simulated mode):** https://stripe-global-payouts-demo-preview.sergi9p.workers.dev
+
+![Dashboard](https://github.com/serpean/stripe-global-payouts-demo/blob/a41ff99b31fb28501708b48d0f279f6112ab9815/screenshots/01-desktop-dashboard-en.png?raw=true)
+
+![Batch with bank return](https://github.com/serpean/stripe-global-payouts-demo/blob/a41ff99b31fb28501708b48d0f279f6112ab9815/screenshots/05-desktop-payments-returned-en.png?raw=true)
+
+<img alt="Mobile, Spanish" src="https://github.com/serpean/stripe-global-payouts-demo/blob/a41ff99b31fb28501708b48d0f279f6112ab9815/screenshots/04-mobile-pagos-es.png?raw=true" width="320">
 
 ## Architecture
 
