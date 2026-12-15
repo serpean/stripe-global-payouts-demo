@@ -7,6 +7,7 @@ Use Node 22 (.nvmrc, at least 22.12), npm, Astro 7, strict TypeScript, Vitest an
 - `npm run build` outputs static files in dist.
 - `npm run check` runs Astro diagnostics. `npm run lint` type-checks both TypeScript projects.
 - `npm test` runs Vitest. `npm run verify` runs check, lint, tests and build.
+- GitHub Actions CI (`.github/workflows/ci.yml`) runs on pull requests and on pushes to main. It installs with `npm ci`, then runs the same checks as `npm run verify` (check, lint, Vitest and build) on Node 22 in simulated mode, with no secrets or Stripe keys.
 
 The home page is in src/pages, with its shell in src/layouts, browser logic in src/scripts and themes in src/styles. Keep src/lib/payouts pure and deterministic with injected time. Keep tests next to their modules. Preserve Stripe OutboundPayment names `processing`, `posted`, `failed`, `canceled`, `returned`. Update both languages together.
 
