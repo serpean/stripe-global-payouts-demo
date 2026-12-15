@@ -19,7 +19,11 @@ export const testAccounts = {
   US: '0000005632',
   DE: 'DE00000000000000008416',
 }
+const postingDelay = { GB: 4000, DE: 4000, US: 4500, MX: 5000, IN: 5500 }
+
 export class Engine {
+  private standardIndiaMethod: string
+  private returnMethod?: string
   financialAccount: FinancialAccount = {
     id: 'fa_test_NW2408',
     object: 'v2.money_management.financial_account',
@@ -56,7 +60,25 @@ export class Engine {
       if (country !== 'DE')
         this.completeHostedOnboarding(r, testAccounts[country])
     })
+    this.standardIndiaMethod = this.recipients[2].default_payout_method!
     this.events = []
+  }
+  prepareDemoBatch(includeReturn: boolean) {
+    const samples = this.recipients.slice(0, 5)
+    for (const r of samples)
+      if (!this.method(r))
+        this.completeHostedOnboarding(r, testAccounts[r.identity.country])
+    this.setDemoReturn(includeReturn)
+    return samples
+  }
+  setDemoReturn(enabled: boolean) {
+    const india = this.recipients[2]
+    // Keep both methods so existing payments retain their original bank details.
+    if (enabled && !this.returnMethod)
+      this.returnMethod = this.addMethod('IN', '000000000002').id
+    india.default_payout_method = enabled
+      ? this.returnMethod!
+      : this.standardIndiaMethod
   }
   private emit(type: string, id: string) {
     this.events.unshift({ type, id, created: iso(this.now) })
@@ -105,8 +127,15 @@ export class Engine {
       account.length < 4
     )
       throw Error('invalid')
-    const { country } = r.identity,
-      [currency, rail] = markets[country]
+    const m = this.addMethod(r.identity.country, account)
+    r.default_payout_method = m.id
+    r.configuration.recipient.capabilities.bank_accounts.local.status = 'active'
+    r.requirements.status = 'complete'
+    this.emit('v2.core.account[requirements].updated', r.id)
+    return m
+  }
+  private addMethod(country: Country, account: string) {
+    const [currency, rail] = markets[country]
     const prefix =
       country === 'GB' || country === 'US'
         ? country.toLowerCase() + 'ba'
@@ -120,10 +149,6 @@ export class Engine {
       bank_name: 'Demo Bank',
     }
     this.methods.push(m)
-    r.default_payout_method = m.id
-    r.configuration.recipient.capabilities.bank_accounts.local.status = 'active'
-    r.requirements.status = 'complete'
-    this.emit('v2.core.account[requirements].updated', r.id)
     return m
   }
   createOutboundPayment(q: OutboundPaymentQuote, batch_id?: string) {
@@ -217,7 +242,7 @@ export class Engine {
       const m = this.methods.find((m) => m.id === p.to.payout_method)!
       if (p.status === 'processing') {
         const review = m.country === 'IN'
-        if (age >= (review ? 10000 : 5000)) {
+        if (age >= postingDelay[m.country]) {
           if (m.last4 === '0001') this.finish(p, 'failed', 'no_account')
           else this.finish(p, 'posted')
         } else if (review && age >= 2500 && !p.status_details.processing) {
@@ -228,7 +253,7 @@ export class Engine {
       if (
         p.status === 'posted' &&
         m.last4 === '0002' &&
-        now - Date.parse(p.status_transitions.posted_at!) >= 5000
+        now - Date.parse(p.status_transitions.posted_at!) >= 6000
       )
         this.finish(p, 'returned', 'account_closed')
     }

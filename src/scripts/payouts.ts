@@ -1,3 +1,4 @@
+import { paymentTotals, timeline } from '../lib/payouts/history'
 import { Engine, testAccounts } from '../lib/payouts/engine'
 import {
   markets,
@@ -50,6 +51,8 @@ const line = (a: string, b: string) =>
 const announce = (message: string) => (el('live').textContent = message)
 let engine = new Engine(Date.now()),
   speed = 1
+let includeReturn = true
+let demoPrepared = false
 const defaults = ['42500', '1850', '126300', '3200', '2750']
 const selected = new Map<number, { value: string; side: Side }>()
 function select(i: number) {
@@ -60,14 +63,24 @@ const fees = new Map<string, number>()
 const feeOf = (p: OutboundPayment) => fees.get(p.id) ?? 0
 function metrics() {
   const b = engine.financialAccount.balance
-  const posted = engine.payments.filter((p) => p.status === 'posted')
+  const totals = paymentTotals(engine.payments, fees)
+  const previous = Array.from(
+    el('metrics').querySelectorAll('b'),
+    (node) => node.textContent,
+  )
   const stat = (label: string, value: string) =>
     `<div><span>${label}</span><b>${value}</b></div>`
   el('metrics').innerHTML =
     `<div><span>${t.balance} · ${t.available}</span><b>${cash(b.available.usd.value)}</b><code>${engine.financialAccount.id}</code></div>
- <div><span>${t.flight} · ${engine.payments.filter((p) => p.status === 'processing').length}</span><b>${cash(b.outbound_pending.usd.value)}</b><small>${t.held}</small></div>
- ${stat(t.paid, cash(posted.reduce((sum, p) => sum + p.from.debited.value - feeOf(p), 0)))}
- ${stat(t.fees, cash(posted.reduce((sum, p) => sum + feeOf(p), 0)))}`
+ <div><span>${t.flight} · ${totals.processing}</span><b>${cash(b.outbound_pending.usd.value)}</b><small>${t.held}</small></div>
+ ${stat(t.paid + ' · ' + totals.posted, cash(totals.paid))}
+ ${stat(t.fees, cash(totals.fees))}`
+  el('metrics')
+    .querySelectorAll('b')
+    .forEach((node, i) => {
+      if (previous[i] && previous[i] !== node.textContent)
+        node.classList.add('changed')
+    })
 }
 function suppliers() {
   el('suppliers').innerHTML =
@@ -95,6 +108,7 @@ function suppliers() {
 function compose() {
   el('composer').innerHTML =
     `<div class="bar"><h2>${t.pay}</h2>${button('demo', '↗ ' + t.demo, 'demo')}</div>
+ <label class="return-option"><input type="checkbox" id="includeReturn" ${includeReturn ? 'checked' : ''}>${t.includeReturn}</label>
  <div class="quotes">${
    [...selected]
      .map(([i, item]) => {
@@ -108,13 +122,19 @@ function compose() {
      .join('') || t.choose
  }</div><div id="summary"></div><div role="alert" id="errors"></div>
  ${button('send', '', 'primary')}<small>${t.shortcut}</small>`
+  const option = el('includeReturn') as HTMLInputElement
+  option.onchange = () => {
+    includeReturn = option.checked
+    if (demoPrepared) {
+      engine.setDemoReturn(includeReturn)
+      suppliers()
+      quotes()
+    }
+  }
   el('demo').onclick = () => {
     selected.clear()
-    engine.recipients.slice(0, 5).forEach((r, i) => {
-      if (!engine.method(r))
-        engine.completeHostedOnboarding(r, testAccounts[r.identity.country])
-      select(i)
-    })
+    demoPrepared = true
+    engine.prepareDemoBatch(includeReturn).forEach((_, i) => select(i))
     suppliers()
     compose()
     historyPanels()
@@ -166,12 +186,8 @@ function quotes() {
       const [fx, fee] = q.estimated_fees.map((f) => f.amount.value)
       target.innerHTML =
         line(t.rate, `1 USD = ${number(rate(c))} ${c}`) +
-        line(
-          t.converted,
-          side === 'debited'
-            ? cash(q.to.credited.value, c)
-            : cash(q.from.debited.value - fx - fee),
-        ) +
+        line(t.gets, cash(q.to.credited.value, c)) +
+        line(t.converted, cash(q.from.debited.value - fx - fee)) +
         line(t.fx + ' (' + number(fxBps('USD', c) / 100) + '%)', cash(fx)) +
         line(t.fee + (c === 'USD' ? ' · ' + t.allowance : ''), cash(fee)) +
         line(t.arrival, date(arrival(engine.now))) +
@@ -217,6 +233,10 @@ function send() {
               : t.invalid),
       )
   })
+  if (demoPrepared && !selected.has(2)) {
+    engine.setDemoReturn(false)
+    demoPrepared = false
+  }
   suppliers()
   compose()
   historyPanels()
@@ -253,6 +273,13 @@ function historyPanels() {
         return `<article><div class="bar"><strong>${escape(p.description)}</strong><span class="badge ${p.status}">${t[p.status]}</span></div>
  <b>${cash(p.from.debited.value)} → ${cash(p.to.credited.value, c)}</b>
  <small>${t.perPayment} ${cash(feeOf(p))}${reason ? ' · ' + t[reason as keyof typeof t] : ''}</small>
+ <small>${t.arrival} · ${date(p.expected_arrival_date)}</small>
+ <ol class="timeline">${timeline(p)
+   .map(
+     ({ status, at }) =>
+       `<li>${t[status]}<time datetime="${at}">${new Date(at).toLocaleTimeString(locale(), { hourCycle: 'h23' })}</time></li>`,
+   )
+   .join('')}</ol>
  ${p.cancelable ? button('cancel' + p.id, t.cancel, 'cancel') : ''}
  <details id="json${p.id}" ${opened.has('json' + p.id) ? 'open' : ''}><summary id="toggle${p.id}">${p.id.slice(0, 9)}…${p.id.slice(-4)} · JSON</summary><pre>${escape(JSON.stringify(p, null, 2))}</pre></details></article>`
       })
@@ -264,6 +291,8 @@ function historyPanels() {
   el('reset').onclick = () => {
     engine = new Engine(Date.now())
     speed = 1
+    includeReturn = true
+    demoPrepared = false
     fees.clear()
     selected.clear()
     select(0)
@@ -283,7 +312,7 @@ function historyPanels() {
     (engine.events
       .map(
         (e) =>
-          `<article><small>${new Date(e.created).toLocaleTimeString(locale())} · ${e.id}</small><code>${e.type}</code></article>`,
+          `<article><small>${new Date(e.created).toLocaleTimeString(locale())} · ${e.id}</small><code>${e.type.replaceAll('.', '.<wbr>')}</code></article>`,
       )
       .join('') || `<small>${t.quiet}</small>`) +
     '</div>'

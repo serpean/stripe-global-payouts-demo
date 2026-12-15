@@ -1,3 +1,4 @@
+import { paymentTotals, timeline } from './history'
 import { describe, it, expect } from 'vitest'
 import { Engine } from './engine'
 import { convert, fxBps } from './fx'
@@ -72,6 +73,11 @@ describe('money movement', () => {
     e.tick(300000)
     expect(p.status).toBe('canceled')
     expect(p.status_transitions.canceled_at).toBeTruthy()
+    expect(timeline(p).map((step) => step.status)).toEqual([
+      'created',
+      'processing',
+      'canceled',
+    ])
     expect(b.available.usd.value).toBe(25000000)
     expect(() => e.createOutboundPayment(q)).toThrow('invalid')
   })
@@ -121,6 +127,12 @@ describe('money movement', () => {
     e.tick(20000)
     expect(p.status).toBe(status)
     expect(p.status_details[status]?.reason).toBe(reason)
+    if (status === 'failed')
+      expect(timeline(p).map((step) => step.status)).toEqual([
+        'created',
+        'processing',
+        'failed',
+      ])
     expect(
       p.status_transitions[(status + '_at') as 'failed_at' | 'returned_at'],
     ).toBeTruthy()
@@ -158,17 +170,78 @@ it('translates every key', () =>
 it('conserves available, held and posted debits throughout a mixed batch', () => {
   const e = new Engine(0)
   e.completeHostedOnboarding(e.recipients[4], 'DE00000002')
-  const batch = e.createBatch([0, 1, 2, 3, 4].map(i => quote(e, i)))
+  const batch = e.createBatch([0, 1, 2, 3, 4].map((i) => quote(e, i)))
   e.cancel(batch[1].payment!.id)
   const b = e.financialAccount.balance
   for (const time of [0, 2500, 5000, 10000, 20000]) {
     e.tick(time)
-    const total = (status: 'processing' | 'posted') => e.payments
-      .filter(p => p.status === status)
-      .reduce((sum, p) => sum + p.from.debited.value, 0)
+    const total = (status: 'processing' | 'posted') =>
+      e.payments
+        .filter((p) => p.status === status)
+        .reduce((sum, p) => sum + p.from.debited.value, 0)
     expect(b.outbound_pending.usd.value).toBe(total('processing'))
-    expect(b.available.usd.value + total('processing') + total('posted')).toBe(25000000)
+    expect(b.available.usd.value + total('processing') + total('posted')).toBe(
+      25000000,
+    )
   }
   expect(batch[4].payment?.status).toBe('returned')
   expect(() => e.tick(0)).toThrow('invalid')
+})
+
+it('stages demo rails and refunds only the closed account after six seconds', () => {
+  const e = new Engine(0)
+  const quotes = e.prepareDemoBatch(true).map((_, i) => quote(e, i))
+  const batch = e.createBatch(quotes).map((r) => r.payment!)
+  const india = batch[2]
+  expect(india.description).toBe('Nilora Looms')
+  expect(e.method(e.recipients[2])?.last4).toBe('0002')
+  const fees = new Map(
+    batch.map((p, i) => [p.id, quotes[i].from.debited.value - 10000]),
+  )
+  e.prepareDemoBatch(false)
+  const normal = e.createOutboundPayment(quote(e, 2))
+  expect(normal.to.payout_method).not.toBe(india.to.payout_method)
+  e.tick(3999)
+  expect(paymentTotals(batch, fees).processing).toBe(5)
+  e.tick(4000)
+  expect(batch.map((p) => p.status)).toEqual([
+    'processing',
+    'posted',
+    'processing',
+    'processing',
+    'posted',
+  ])
+  e.tick(5000)
+  expect(batch[0].status).toBe('posted')
+  expect(india.status).toBe('processing')
+  e.tick(5500)
+  expect(paymentTotals(batch, fees)).toMatchObject({
+    processing: 0,
+    posted: 5,
+    paid: 50000,
+  })
+  const b = e.financialAccount.balance
+  const before = b.available.usd.value
+  e.tick(11499)
+  expect(india.status).toBe('posted')
+  e.tick(11500)
+  expect(normal.status).toBe('posted')
+  expect(india.status_details.returned?.reason).toBe('account_closed')
+  expect(e.events[0]).toMatchObject({
+    type: 'v2.money_management.outbound_payment.returned',
+    id: india.id,
+  })
+  expect(b.available.usd.value).toBe(before + india.from.debited.value)
+  expect(b.outbound_pending.usd.value).toBe(0)
+  expect(paymentTotals(batch, fees)).toMatchObject({
+    processing: 0,
+    posted: 4,
+    paid: 40000,
+  })
+  expect(timeline(india)).toEqual([
+    { status: 'created', at: india.created },
+    { status: 'processing', at: india.created },
+    { status: 'posted', at: new Date(5500).toISOString() },
+    { status: 'returned', at: new Date(11500).toISOString() },
+  ])
 })
