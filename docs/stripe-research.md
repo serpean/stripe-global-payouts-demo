@@ -1,36 +1,28 @@
-# Stripe Global Payouts — resumen para la demo
+# Stripe Global Payouts para proveedores
 
-Investigado el 15 dic 2026 en docs.stripe.com.
+Notas del 15 de diciembre de 2026. La cabecera `Stripe-Version` usa [2026-10-28.endive](https://docs.stripe.com/changelog/endive/2026-10-28/outbound-flows-api-support) por defecto. Se puede cambiar con `STRIPE_API_VERSION`.
 
-## Qué es
-- Pagos a terceros (proveedores, sellers, contratistas) en más de 100 mercados desde un **FinancialAccount** de Stripe (Treasury / money management v2). Rails: banca local (ACH, SEPA, FPS, etc.), Fedwire, SWIFT, tarjetas de débito y wallets cripto. https://docs.stripe.com/global-payouts
-- Pensado para empresas que ya tienen las licencias para mover dinero y quieren solo payouts (si no, Connect).
+## Alta y saldo
 
-## Disponibilidad
-- **GA para empresas en Estados Unidos y Reino Unido.** Los pagos transfronterizos para emisores de EE. UU. están en *public preview*. https://docs.stripe.com/global-payouts , https://docs.stripe.com/changelog/basil/2025-04-30/adds-support-for-global-payouts
-- **España (y resto de la UE, Australia…) solo en *private preview*: hay que solicitar acceso.**
-- Requiere Treasury activado en la cuenta.
+Northwind Supply Co. paga a sus proveedores desde una cuenta financiera en USD. La simulación separa el saldo disponible (`available`) de los fondos retenidos (`outbound_pending`).
 
-## Objetos y API (v2)
-- **Recipient** = `v2.core.account` (Accounts v2) con `configuration.recipient` y capacidades como `configuration.recipient.capabilities.bank_accounts.local` / `.wire` / `cards` / `crypto_wallets`. https://docs.stripe.com/global-payouts/api-recipient-creation
-- **Onboarding alojado por Stripe**: sí existe. Account Links v2 (`POST /v2/core/account_links`, use_case de onboarding para la configuración `recipient`) genera un enlace a un formulario co-brandeado y localizado; en Dashboard es "Pay via email". El enlace caduca a los 3 días, tras abrirse dos veces o al completarse. "Pay via email" no admite cross-border ni está disponible en la UE. https://docs.stripe.com/global-payouts/stripe-hosted-recipient-creation
-- **Payout methods**: cuentas bancarias (`usba_…`, etc.), tarjetas, wallets; se crean con Outbound Setup Intents. Webhook `v2.core.account[requirements].updated`.
-- **FinancialAccount** `v2.money_management.financial_account` (`fa_…`): `status` open/pending/closed, `type` storage, `balance.available` / `inbound_pending` / `outbound_pending` por divisa. https://docs.stripe.com/api/v2/money-management/financial-accounts
-- **OutboundPaymentQuote** `POST /v2/money_management/outbound_payment_quotes`: `estimated_fees[]`, `fx_quote` (tipo y bloqueo), `from`, `to`, `delivery_options`. https://docs.stripe.com/api/v2/money-management/outbound-payments-quotes?api-version=2025-09-30.preview
-- **OutboundPayment** `v2.money_management.outbound_payment` (`obp_…`): `amount`, `from.financial_account` + `from.debited`, `to.recipient` + `to.payout_method` + `to.credited`, `delivery_options.bank_account` (automatic/standard/local/wire), `statement_descriptor`, `cancelable`, `expected_arrival_date`, `status_transitions`, `status_details`, `trace_id`, `receipt_url`, `outbound_payment_quote`. Endpoints create/retrieve/list/cancel. https://docs.stripe.com/api/v2/money-management/outbound-payments
-- **Estados de OutboundPayment**: `processing` (inicial; fondos retenidos; puede estar `under_review`) → `posted` (salió de la cuenta) | `failed` | `canceled` (antes de posted) | `returned` (llegó a posted pero el banco lo devolvió, típico 2–3 días hábiles). No existen `pending` ni `paid` en OutboundPayment.
-- **PayoutIntent** (programados/lote en Dashboard): `pending` → `processing` → `posted` / `canceled`, más `requires_action`. https://docs.stripe.com/global-payouts/manage-payouts
-- Confirmation of Payee (GBP→UK) y Verification of Payee (SEPA, private preview) antes de enviar. https://docs.stripe.com/global-payouts/send-money
+El proveedor es una [cuenta v2](https://docs.stripe.com/changelog/endive/2026-10-28/global-payouts-capabilities-accounts-api-v2) con `configuration.recipient.capabilities.bank_accounts.local`. Stripe usa `defaults.payout_methods` por divisa. Para el alta alojada, `POST /v2/core/account_links` usa `account_onboarding` con `configurations: ['recipient']`. El enlace caduca a los tres días o tras dos aperturas. El enlace de la demo es ficticio.
 
-## Comisiones (tarifa estándar) — https://docs.stripe.com/global-payouts/pricing
-- Por payout transfronterizo por rail local: SEPA 0,50 EUR; FPS 0,50 GBP; BECS 0,50 AUD; EFT 0,50 CAD; resto de países por rail local 2,50 USD. SWIFT 25 USD.
-- Domésticos: según país, con una franquicia (allowance).
-- FX: 0,50 % para AUD, CAD, CHF, EUR, GBP, HKD, JPY, NZD, SGD, USD, DKK, NOK, SEK, AED, CZK, HUF, MXN, PLN, RON, ZAR; 1,00 % para el resto (p. ej. INR). Se aplica el mayor de las dos divisas.
-- Platform fee solo por encima de 1M USD/mes.
+## PayoutIntent e intentos de pago
 
-## Sandbox — https://docs.stripe.com/global-payouts/testing
-- Funciona con la clave secreta de un sandbox (`sk_test_…`). En el sandbox: Global Payouts → Get started. Financiar con "Add funds" → Sandbox shortcut, o test helpers.
-- Permisos de clave restringida: Recipient Configuration: Write; Money Management Financial Accounts: Read; Payout Methods: Write; Outbound Payments: Write; Payout Intents: Write.
-- Cuentas de prueba: p. ej. UK sort code 108800 / 00012345 (CoP match); IBANs de prueba que fallan con `no_account`, `account_closed`, etc.
-- Las APIs v2 usan versión `*.preview` en la cabecera Stripe-Version para algunas partes (quotes).
+Stripe recomienda [Payout Intents](https://docs.stripe.com/global-payouts/send-money) para empresas de EE. UU. y Reino Unido. Los pagos transfronterizos desde Reino Unido requieren este flujo. La creación directa de un OutboundPayment no admite un identificador de cotización y puede devolver `outbound_payment_requires_intent`.
 
+1. Crear un [PayoutIntent](https://docs.stripe.com/api/v2/money-management/payout-intents) con `POST /v2/money_management/payout_intents`, `amount`, `from`, `to` y `confirmation_method: manual`. En `requires_action`, revisar `estimated_fees`, `fx_quote` y los importes estimados de cargo y abono. La demo calcula ambos importes localmente.
+2. Confirmar con `POST /v2/money_management/payout_intents/:id/confirm`. Si caduca el cambio, usar `refresh_fx_quote`, revisar y volver a confirmar. El estado pasa por `pending` y `processing` hasta `posted`. Se puede cancelar antes de iniciar el pago o mientras el intento admita cancelación.
+3. Cada intento genera un OutboundPayment distinto. `latest_payout.outbound_payment` identifica el último. Sus estados son `processing`, `posted`, `failed`, `canceled` y `returned`. Durante una revisión sigue en `processing` con el motivo `under_review`.
+4. Un fallo o una devolución deja el PayoutIntent en `requires_action`. Consultar `next_action.handle_failure.failure_reason`, corregir los datos si procede y confirmar de nuevo o cancelar. Stripe no reintenta el pago automáticamente.
+
+## Eventos thin
+
+Money Management v2 solo emite [eventos thin](https://docs.stripe.com/event-destinations). El aviso no tiene versión ni contiene el estado del objeto. Tras verificar la firma, consultar el recurso identificado por `related_object` o el evento con versión en `GET /v2/core/events/:id`.
+
+Procesar `requires_action`, `posted` y `canceled` del PayoutIntent, `under_review` del OutboundPayment y `v2.core.account[requirements].updated` para el alta. La [guía de pruebas](stripe-global-payouts.md#thin-events) incluye el comando de la CLI y la configuración del destino.
+
+## Tarifas de la simulación
+
+El modelo aplica las [tarifas estándar](https://docs.stripe.com/global-payouts/pricing) de 0,50 EUR para SEPA, 0,50 GBP para FPS y 2,50 USD para SPEI e IMPS. Supone que queda franquicia para ACH. La comisión de cambio es del 0,5 % salvo para INR (1 %) y pagos sin cambio de divisa (0 %).

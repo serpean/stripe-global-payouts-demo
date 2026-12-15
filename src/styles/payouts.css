@@ -240,7 +240,7 @@
   background: #eae6e2;
   color: #554e48;
 }
-.quotes,
+.previews,
 #events > div {
   max-height: 520px;
   overflow: auto;
@@ -472,7 +472,7 @@ dialog code {
 }
 .payouts form label { font-weight: 600; }
 .payouts input:not([type=checkbox]) { cursor: text; }
-.payouts .quotes { padding: 5px; margin: -5px; }
+.payouts .previews { padding: 5px; margin: -5px; }
 @media (prefers-color-scheme: dark) {
   .payouts { --field: #1d1714; --hover: #ffd0ae; }
   #metrics, .payouts pre { background: #39291f; color: var(--ink); }

@@ -54,16 +54,56 @@ interface Transfer {
   amount: Money
   from: { financial_account: string; debited: Money }
   to: { recipient: string; payout_method: string; credited: Money }
-  delivery_options: { bank_account: 'local' | 'wire' }
 }
-export interface OutboundPaymentQuote extends Transfer {
-  id: string
-  object: 'v2.money_management.outbound_payment_quote'
+export interface PayoutPreview extends Transfer {
+  from: Transfer['from'] & { currency: Money['currency'] }
   estimated_fees: { type: 'fx' | 'payout'; amount: Money }[]
   fx_quote: {
     rates: Record<string, number>
-    lock_duration: string
+    lock_status: 'active' | 'expired'
     lock_expires_at: string
+  }
+}
+export interface PayoutIntent extends PayoutPreview {
+  id: `poi_test_${string}`
+  object: 'v2.money_management.payout_intent'
+  confirmation_method: 'automatic' | 'manual'
+  created: string
+  description: string
+  latest_payout: { outbound_payment: OutboundPayment['id'] | null }
+  next_action:
+    | null
+    | {
+        type: 'confirm'
+        confirm: {
+          reason: 'manually_requested' | 'automatically_required'
+          fields_to_review: ['estimated_fees', 'fx_quote']
+        }
+      }
+    | {
+        type: 'handle_failure'
+        handle_failure: { failure_reason: string }
+      }
+  status: 'requires_action' | 'pending' | 'processing' | 'posted' | 'canceled'
+  status_transitions: Record<
+    'pending_at' | 'processing_at' | 'posted_at' | 'canceled_at',
+    string | null
+  >
+  statement_descriptor: string
+  metadata: { batch_id?: string }
+  livemode: false
+}
+export interface ThinEvent {
+  id: `evt_test_${string}`
+  object: 'v2.core.event'
+  type: string
+  created: string
+  livemode: false
+  related_object: {
+    id: string
+    type:
+      PayoutIntent['object'] | OutboundPayment['object'] | Recipient['object']
+    url: string
   }
 }
 export type Status =
@@ -82,7 +122,8 @@ export interface OutboundPayment extends Transfer {
   >
   expected_arrival_date: string
   trace_id: { status: 'pending' | 'supported'; value: string | null }
-  outbound_payment_quote: string
+  delivery_options: { bank_account: 'local' | 'wire' }
+  payout_intent: PayoutIntent['id']
   created: string
   metadata: { batch_id?: string }
 }

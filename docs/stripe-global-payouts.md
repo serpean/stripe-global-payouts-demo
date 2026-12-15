@@ -5,18 +5,27 @@ The static page at `/` runs entirely in memory. Use fictional data only. Refresh
 ## Walkthrough
 
 1. Select suppliers and enter amounts in local currency or USD. The USD input is principal. The debit includes both fees. The balance holds that entire debit while processing.
-2. Open the German supplier’s onboarding form or add a supplier. Only the last four bank digits are kept. A suffix of `0001` simulates `no_account` before posting. With `0002` the bank returns a posted payment with `account_closed`. These suffixes are local fixtures, not Stripe sandbox instructions.
-3. Alternatively choose Demo batch to finish pending sample onboarding with default details and fill all five payments. Send the batch and expand JSON to inspect each payment. Rejected items stay selected.
-4. Payments normally post after five simulated seconds. India goes under review and posts after ten seconds. Returns follow posting by five seconds. Cancel while processing or toggle 4× playback. Posted means funds have left the account. Arrival estimates assume the next weekday, ignoring holidays and bank cutoffs.
+2. Open the German supplier’s onboarding form or add a supplier. The example.invalid link is fictional. Only the last four bank digits are kept. A suffix of `0001` simulates `no_account` before posting. With `0002` the bank returns a posted payment with `account_closed`. These suffixes are local fixtures, not Stripe sandbox instructions.
+3. Alternatively choose Demo batch to finish pending sample onboarding with default details and fill all five payments. Send the batch and expand JSON to inspect each PayoutIntent and its latest OutboundPayment. Rejected items stay selected.
+4. The UK and Germany post after 4 simulated seconds, the US after 4.5 and Mexico after 5. India goes under review at 2.5 seconds and posts at 5.5. Returns follow posting by 6 seconds. Cancel while the attempt is cancelable or toggle 4× playback. Posted means funds have left the account. Arrival estimates assume the next weekday.
+5. Compare the attempt badge with the intent status below it. A failure or return restores the debit and puts the intent back in `requires_action`. **Retry** refreshes an expired lock and confirms the same intent again. The new attempt has its own ID. The same fictional bank suffix triggers the same outcome.
 
-Paid and fees count currently posted payments, with principal and fees separated. Failures, cancellations and returns restore the full debit in this simulation. The demo assumes unused US domestic allowance and no platform fee. See [standard pricing](https://docs.stripe.com/global-payouts/pricing). Rates are illustrative.
+Paid and fees include currently posted intents only. In flight counts processing intents. Cancellation releases the hold. Rates are illustrative.
 
-## Future server integration
+## Sandbox adapter
 
-The Worker serves assets, reports mode and verifies sandbox webhook signatures. The UI always simulates payments. Keep `worker/stripe-sandbox.ts` server-only and never expose secret bindings to the client.
+The browser always simulates payments. The Worker defaults to `2026-10-28.endive` unless overridden by `STRIPE_API_VERSION`. Keep test keys server-side. Authenticate callers and validate amounts and ownership before exposing any writes. Use a stable logical `idempotencyKey` for each POST.
 
-- Confirm [Global Payouts eligibility](https://docs.stripe.com/global-payouts) and enable Treasury. US and UK entities have general availability. US cross-border payouts are in public preview. An EU entity, including Spain, needs private preview access.
-- Create a Stripe sandbox. In Global Payouts choose **Get started**, then **Add funds → Sandbox shortcut**. Follow [Stripe’s testing guide](https://docs.stripe.com/global-payouts/testing). For restricted keys grant read access to Money Management Financial Accounts and write access to Recipient Configuration, Payout Methods, Outbound Payments and Payout Intents.
-- In the sandbox Worker project run `wrangler secret put STRIPE_SECRET_KEY --env preview` and supply an sk_test_ or rk_test_ secret interactively. Never commit it. Set PAYOUTS_MODE to sandbox on the server and configure STRIPE_API_VERSION for the enabled preview (default `2025-09-30.preview`).
-- Authenticate the caller, validate amounts and ownership, and construct payloads on the server. Pass the bindings to `request(env, { action: 'accounts' })` to list financial accounts. Use `recipient` with account data, then `link` with the account ID and recipient onboarding use case including refresh and return URLs. Redirect to the returned Stripe URL. Confirm requirements and capabilities server-side.
-- Use `quote` and `payment` with server-validated v2 request data and `retrieve` with the payment ID. Implement idempotency, webhook deduplication and reconciliation before connecting a client. Validate request shapes against the enabled API version. Request construction and webhook verification are tested offline.
+- List balances with `accounts`. Use `recipient` and `link` for onboarding, then `retrieveAccount` to check requirements and capabilities.
+- Use `payoutIntent` with manual confirmation. Review the estimates and call `confirmPayoutIntent`. If Stripe returns `payout_intent_fx_quote_expired`, call `refreshFxQuote`, review and confirm again.
+- Follow `retrievePayoutIntent` and `retrieveOutboundPayment` for current state. Use `cancelPayoutIntent` before processing or while the latest attempt is cancelable.
+
+## Thin events
+
+```sh
+stripe listen --forward-to localhost:8787/api/webhooks/stripe --events v2.money_management.payout_intent.requires_action,v2.money_management.payout_intent.posted,v2.money_management.payout_intent.canceled,v2.money_management.outbound_payment.under_review,v2.money_management.outbound_payment.posted,v2.money_management.outbound_payment.failed,v2.money_management.outbound_payment.returned
+```
+
+Alternatively, forward all thin events with `stripe listen --forward-to localhost:8787/api/webhooks/stripe --all-thin`. For this thin endpoint, `--forward-to` requires `--events` or `--all-thin`. The CLI does not support `*` wildcards or sending snapshot and thin events to the same URL. The flags `--forward-thin-to` and `--thin-events` are deprecated.
+
+Use the CLI’s printed `whsec_` secret for `STRIPE_WEBHOOK_SECRET` in ignored `.dev.vars`. For a deployed Worker, configure **Workbench > Event destinations > Your account** with **Thin** payloads at `https://<worker-host>/api/webhooks/stripe` and use the destination secret. The Worker verifies signatures and retrieves current state. Deduplicate event IDs before adding side effects. See the [sandbox setup](../README.md#enable-sandbox-webhooks).

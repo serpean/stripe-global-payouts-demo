@@ -1,8 +1,8 @@
 # stripe-global-payouts-demo
 
-Northwind Supply Co., a fictional US company, pays suppliers in Mexico, the UK, India, the US and Germany from one Stripe financial account. Each supplier receives local currency (MXN, GBP, INR, USD or EUR). Explore onboarding, FX quotes, fees, holds and bank returns in English or Spanish.
+Northwind Supply Co., a fictional US company, pays suppliers in Mexico, the UK, India, the US and Germany from one Stripe financial account. Each supplier receives local currency (MXN, GBP, INR, USD or EUR). Explore onboarding, FX previews, fees, holds and bank returns in English or Spanish.
 
-**The browser always simulates payments.** No Stripe account is needed. Choose **Demo batch**, review the five quotes and send them. Switch to 4× playback or cancel a processing payment. Expand JSON to inspect its transitions. Reset or refresh to clear the session. See the [walkthrough](docs/stripe-global-payouts.md) for failure and return fixtures.
+**The browser always simulates payments.** No Stripe account is needed. Choose **Demo batch**, review the five previews and send them. Switch to 4× playback or cancel a processing payment. Expand JSON to inspect the intent and latest attempt. Retry a failed or returned payment to create another attempt. Reset or refresh to clear the session. See the [walkthrough](docs/stripe-global-payouts.md) for failure and return fixtures.
 
 ## Screenshots
 
@@ -25,7 +25,8 @@ flowchart LR
   Health[GET /api/health] --> Worker
   Stripe[Stripe sandbox] -->|POST /api/webhooks/stripe| Worker
   Worker -->|fallback| Assets
-  Worker -->|verified type and ID| Logs
+  Worker -->|retrieve related resource| Stripe
+  Worker -->|event type, IDs and status| Logs
 ```
 
 | Demo concept | Stripe API |
@@ -33,9 +34,34 @@ flowchart LR
 | Supplier | `v2.core.account` with `configuration.recipient` and local bank capability |
 | Hosted onboarding | `POST /v2/core/account_links` with recipient account onboarding |
 | USD balance and holds | `v2.money_management.financial_account` with available and outbound pending balances |
-| FX lock and estimated fees | `v2.money_management.outbound_payment_quote` |
-| Transfer | `v2.money_management.outbound_payment` moves from `processing` to `posted`, `failed` or `canceled`. A posted payment can become `returned`. Under review is a processing detail. |
-| Events | Thin `v2.money_management.outbound_payment.*` and `v2.core.account[requirements].updated` events, plus snapshot deliveries at the webhook endpoint |
+| Preview and confirmation | `v2.money_management.payout_intent` estimates fees, FX lock, debit and credit. Manual confirmation moves it from `requires_action` through `pending` to `processing`. |
+| Attempt | `latest_payout.outbound_payment` identifies a `v2.money_management.outbound_payment`. It starts in `processing` and can become `posted`, `failed` or `canceled`. A posted attempt can become `returned`. |
+| Events | Thin `v2.core.event` notifications identify the intent, attempt or recipient to retrieve. |
+
+The adapter defaults to `Stripe-Version: 2026-10-28.endive`, overridable with `STRIPE_API_VERSION`. Stripe recommends [Payout Intents](https://docs.stripe.com/global-payouts/send-money) for US and UK senders. Direct OutboundPayment creation exists and takes no quote ID. UK cross-border payouts require Payout Intents. Direct creation can return `outbound_payment_requires_intent` when fees or FX need review.
+
+## What is simplified
+
+- The browser previews both sides locally while you type. Send creates and confirms a manual intent in one click. Stripe uses `POST /v2/money_management/payout_intents` with `confirmation_method: manual` for review before confirmation.
+- The demo rejects insufficient funds at confirmation. Stripe can instead fail the attempt with `insufficient_funds`.
+- Illustrative FX rates are fixed and each lock lasts five minutes.
+- The demo omits scheduled payouts, Confirmation of Payee, Verification of Payee and `payout_method_options.preferred_networks`.
+
+## Events
+
+Money Management v2 objects emit **thin events only**. Snapshot deliveries are unsupported. In **Workbench > Event destinations**, select **Your account** and payload style **Thin**. For a deployed preview Worker, use `https://<worker-host>/api/webhooks/stripe` and store the destination’s own signing secret in the Worker.
+
+The unversioned payload includes `id`, `type`, `created` and `related_object {id, type, url}`. It carries no object state. Retrieve the resource or the versioned event (`GET /v2/core/events/:id`) to read state.
+
+- `v2.money_management.payout_intent.{created,pending,processing,requires_action,posted,canceled,updated}`
+- `v2.money_management.outbound_payment.{created,updated,under_review,posted,failed,canceled,returned}`
+- `v2.core.account[requirements].updated`
+
+Handle intent `requires_action`, `posted` and `canceled`, plus attempt `under_review` for holds. Failed or returned attempts put the intent back in `requires_action`. Inspect `next_action.handle_failure.failure_reason` before retrying or canceling. Stripe does not retry automatically.
+
+## Idempotency
+
+Every adapter POST requires an `idempotencyKey` of 1–255 printable ASCII characters. GET requests omit it. Use `idempotencyKey('payout-intent', 'create', batchId, recipientId)` for one creation per supplier per batch. Reuse the key for transport retries of the same operation. Stripe’s window is 30 days. Changing parameters on a retry returns a 409 idempotency error. Give each intentional new attempt a distinct logical key.
 
 ## Run locally
 
@@ -51,27 +77,19 @@ Open http://localhost:4321/ with optional `?lang=es` or `?lang=en`. For the buil
 
 ## Enable sandbox webhooks
 
-According to the [research notes](docs/stripe-research.md), [Global Payouts](https://docs.stripe.com/global-payouts) is generally available to US and UK businesses, with US cross-border payouts in public preview. Elsewhere, including Spain and the EU, request private preview access. Confirm eligibility and enable Treasury.
+1. Enable Global Payouts in a [sandbox](https://docs.stripe.com/global-payouts/testing). Use **Add funds → Sandbox shortcut** for test funds.
+2. Copy `.env.example` to `.dev.vars`. Set `PAYOUTS_MODE=sandbox` and supply a test `STRIPE_SECRET_KEY` with read access to the related accounts, Payout Intents and Outbound Payments.
+3. Start the [Stripe CLI listener](https://docs.stripe.com/cli/listen) against that sandbox.
 
-1. Create a [sandbox](https://docs.stripe.com/global-payouts/testing), open Global Payouts and click **Get started**. Use **Add funds → Sandbox shortcut** for test funds.
-2. Use a test secret key or a restricted sandbox key. For the prepared API calls grant **Read** on Money Management Financial Accounts and **Write** on Recipient Configuration, Payout Methods, Outbound Payments and Payout Intents.
-3. Start one Stripe CLI listener against the sandbox. For snapshot events use
+```sh
+stripe listen --forward-to localhost:8787/api/webhooks/stripe --events v2.money_management.payout_intent.requires_action,v2.money_management.payout_intent.posted,v2.money_management.payout_intent.canceled,v2.money_management.outbound_payment.under_review,v2.money_management.outbound_payment.posted,v2.money_management.outbound_payment.failed,v2.money_management.outbound_payment.returned
+```
 
-   ```sh
-   stripe listen --forward-to localhost:8787/api/webhooks/stripe
-   ```
+Alternatively, forward all thin events with `stripe listen --forward-to localhost:8787/api/webhooks/stripe --all-thin`. For this thin endpoint, `--forward-to` requires `--events` or `--all-thin`. The CLI does not support `*` wildcards or sending snapshot and thin events to the same URL. The flags `--forward-thin-to` and `--thin-events` are deprecated.
 
-   For thin events, if supported by your CLI version and account, use
+Copy the CLI’s printed `whsec_` signing secret into `STRIPE_WEBHOOK_SECRET` in `.dev.vars` and restart `npm run dev:worker`. Never commit the signing secret.
 
-   ```sh
-   stripe listen --forward-thin-to localhost:8787/api/webhooks/stripe --thin-events "v2.money_management.outbound_payment.*"
-   ```
-
-4. Copy `.env.example` to `.dev.vars`. Set `PAYOUTS_MODE=sandbox`, fill `STRIPE_SECRET_KEY` and use the active listener’s signing secret for `STRIPE_WEBHOOK_SECRET`. Set `STRIPE_API_VERSION` if needed (default `2025-09-30.preview`). Restart `npm run dev:worker`.
-
-Health reports sandbox only with an `sk_test_` or `rk_test_` formatted key. It does no remote validation. Simulated webhooks return 404. A missing signing secret in sandbox returns 503. Valid deliveries return 200 with `{"received":true}`.
-
-**Next step** — connect authenticated server endpoints to the request builder in `worker/stripe-sandbox.ts`. Validate account ownership, amounts and API version, implement idempotency and reconcile deduplicated events before connecting the UI.
+Health checks the test key format locally. Webhook POSTs return 404 in simulated mode, 503 without a signing secret, 413 above 1 MiB and 400 on signature failure. The Worker retrieves recognized resources using fixed paths and validated IDs, ignoring the supplied URL. It logs only event type, event ID, resource ID and status. Retrieval failures return 502 so Stripe retries. Unsupported signed events return 200 with `handled: false`.
 
 ## Deploy a preview
 

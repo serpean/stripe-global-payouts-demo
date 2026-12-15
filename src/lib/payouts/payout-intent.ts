@@ -2,7 +2,7 @@ import type {
   FinancialAccount,
   Recipient,
   PayoutMethod,
-  OutboundPaymentQuote,
+  PayoutPreview,
 } from './types'
 import { convert, money, fxBps, rate } from './fx'
 import { payoutFee } from './fees'
@@ -15,7 +15,9 @@ export const arrival = (ms: number) => {
   } while ([0, 6].includes(date.getUTCDay()))
   return date.toISOString().slice(0, 10)
 }
-export function createQuote({
+// Stripe previews via POST /v2/money_management/payout_intents with
+// confirmation_method 'manual'. Compute locally to avoid creating objects on every keystroke.
+export function previewPayoutIntent({
   financialAccount,
   recipient,
   payoutMethod,
@@ -29,7 +31,7 @@ export function createQuote({
   amount: number
   amountSide: Side
   now?: number
-}): OutboundPaymentQuote {
+}): PayoutPreview {
   const { currency: c, rail } = payoutMethod
   const send = amountSide === 'debited'
   const usd = send ? amount : convert(amount, c, 'USD')
@@ -45,11 +47,10 @@ export function createQuote({
   const fx = Math.round((usd * fxBps('USD', c)) / 10000),
     fee = payoutFee(rail)
   return {
-    id: `obpq_test_${recipient.id.slice(10)}_${now}_${amount}_${amountSide}`,
-    object: 'v2.money_management.outbound_payment_quote',
     amount: money(amount, send ? 'USD' : c),
     from: {
       financial_account: financialAccount.id,
+      currency: 'usd',
       debited: money(usd + fx + fee),
     },
     to: {
@@ -63,9 +64,8 @@ export function createQuote({
     ],
     fx_quote: {
       rates: { [c.toLowerCase()]: rate(c) },
-      lock_duration: 'five_minutes',
+      lock_status: 'active',
       lock_expires_at: iso(now + 300000),
     },
-    delivery_options: { bank_account: rail === 'SWIFT' ? 'wire' : 'local' },
   }
 }

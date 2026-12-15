@@ -1,14 +1,17 @@
-import { paymentTotals, timeline } from '../lib/payouts/history'
+import { feeOf, paymentTotals, timeline } from '../lib/payouts/history'
 import { Engine, testAccounts } from '../lib/payouts/engine'
 import {
   markets,
   type Country,
   type Recipient,
   type Currency,
-  type OutboundPayment,
-  type OutboundPaymentQuote,
+  type PayoutPreview,
 } from '../lib/payouts/types'
-import { createQuote, arrival, type Side } from '../lib/payouts/quote'
+import {
+  previewPayoutIntent,
+  arrival,
+  type Side,
+} from '../lib/payouts/payout-intent'
 import { fxBps, rate } from '../lib/payouts/fx'
 import { dictionaries } from '../lib/payouts/i18n'
 
@@ -59,11 +62,9 @@ function select(i: number) {
   selected.set(i, { value: defaults[i] ?? '1000', side: 'credited' })
 }
 select(0)
-const fees = new Map<string, number>()
-const feeOf = (p: OutboundPayment) => fees.get(p.id) ?? 0
 function metrics() {
   const b = engine.financialAccount.balance
-  const totals = paymentTotals(engine.payments, fees)
+  const totals = paymentTotals(engine.intents)
   const previous = Array.from(
     el('metrics').querySelectorAll('b'),
     (node) => node.textContent,
@@ -109,7 +110,7 @@ function compose() {
   el('composer').innerHTML =
     `<div class="bar"><h2>${t.pay}</h2>${button('demo', '↗ ' + t.demo, 'demo')}</div>
  <label class="return-option"><input type="checkbox" id="includeReturn" ${includeReturn ? 'checked' : ''}>${t.includeReturn}</label>
- <div class="quotes">${
+ <div class="previews">${
    [...selected]
      .map(([i, item]) => {
        const r = engine.recipients[i],
@@ -117,7 +118,7 @@ function compose() {
        return `<article><strong>${flag} &nbsp;${escape(r.display_name)}</strong>
  <div class="fields"><select id="side${i}" aria-label="${t.side} · ${escape(r.display_name)}"><option value="credited">${t.receive} (${c})</option><option value="debited" ${item.side === 'debited' ? 'selected' : ''}>${t.send} (USD)</option></select>
  <input id="value${i}" aria-label="${t.amount} · ${escape(r.display_name)}" inputmode="decimal" maxlength="14" value="${escape(item.value)}"></div>
- <div id="quote${i}"></div></article>`
+ <div id="preview${i}"></div></article>`
      })
      .join('') || t.choose
  }</div><div id="summary"></div><div role="alert" id="errors"></div>
@@ -128,7 +129,7 @@ function compose() {
     if (demoPrepared) {
       engine.setDemoReturn(includeReturn)
       suppliers()
-      quotes()
+      previews()
     }
   }
   el('demo').onclick = () => {
@@ -153,28 +154,28 @@ function compose() {
           .replace('.', lang === 'es' ? ',' : '.')
       }
       item.side = next
-      quotes()
+      previews()
     }
     el('value' + i).oninput = (e) => {
       item.value = (e.target as HTMLInputElement).value
-      quotes()
+      previews()
     }
   })
-  quotes()
+  previews()
   el('send').onclick = send
 }
-function quotes() {
-  const list: OutboundPaymentQuote[] = []
+function previews() {
+  const list: PayoutPreview[] = []
   selected.forEach(({ value, side }, i) => {
     const recipient = engine.recipients[i],
       payoutMethod = engine.method(recipient)!,
       c = payoutMethod.currency
-    const target = el('quote' + i)
+    const target = el('preview' + i)
     try {
       const amount = /^\d+([.,]\d{0,2})?$/.test(value)
         ? Math.round(Number(value.replace(',', '.')) * 100)
         : 0
-      const q = createQuote({
+      const q = previewPayoutIntent({
         financialAccount: engine.financialAccount,
         recipient,
         payoutMethod,
@@ -185,6 +186,7 @@ function quotes() {
       list.push(q)
       const [fx, fee] = q.estimated_fees.map((f) => f.amount.value)
       target.innerHTML =
+        `<h3>${t.preview}</h3>` +
         line(t.rate, `1 USD = ${number(rate(c))} ${c}`) +
         line(t.gets, cash(q.to.credited.value, c)) +
         line(t.converted, cash(q.from.debited.value - fx - fee)) +
@@ -211,16 +213,12 @@ function quotes() {
   return list
 }
 function send() {
-  const list = quotes(),
+  const list = previews(),
     ids = [...selected.keys()]
   const results = list.length === 1 ? single(list[0]) : engine.createBatch(list)
   const errors: string[] = []
   results.forEach((result, i) => {
-    if (result.payment) {
-      fees.set(
-        result.payment.id,
-        list[i].estimated_fees.reduce((s, f) => s + f.amount.value, 0),
-      )
+    if (result.intent) {
       selected.delete(ids[i])
     } else
       errors.push(
@@ -247,9 +245,11 @@ function send() {
   } else el('send').focus()
   announce(results.length - errors.length + ' · ' + t.processing)
 }
-function single(q: OutboundPaymentQuote): ReturnType<Engine['createBatch']> {
+function single(q: PayoutPreview): ReturnType<Engine['createBatch']> {
   try {
-    return [{ payment: engine.createOutboundPayment(q) }]
+    const intent = engine.createPayoutIntent(q)
+    engine.confirmPayoutIntent(intent.id)
+    return [{ intent }]
   } catch (e) {
     return [{ error: e instanceof Error ? e.message : 'invalid' }]
   }
@@ -262,26 +262,39 @@ function historyPanels() {
   const focus = document.activeElement?.id
   el('payments').innerHTML =
     `<div class="bar"><h2 id="paymentTitle" tabindex="-1">${t.payments}</h2><div><button id="speed" aria-label="${t.speed} ${speed}×">${speed}×</button> ${button('reset', '↺ ' + t.reset)}</div></div>` +
-    (engine.payments
-      .map((p) => {
-        const c =
-          markets[
-            engine.recipients.find((r) => r.id === p.to.recipient)!.identity
-              .country
-          ][0]
-        const reason = p.status_details[p.status]?.reason
-        return `<article><div class="bar"><strong>${escape(p.description)}</strong><span class="badge ${p.status}">${t[p.status]}</span></div>
- <b>${cash(p.from.debited.value)} → ${cash(p.to.credited.value, c)}</b>
- <small>${t.perPayment} ${cash(feeOf(p))}${reason ? ' · ' + t[reason as keyof typeof t] : ''}</small>
- <small>${t.arrival} · ${date(p.expected_arrival_date)}</small>
+    (engine.intents
+      .map((intent) => {
+        const { id, next_action } = intent
+        const p = engine.latestPayment(intent)
+        const status = p?.status ?? intent.status
+        const c = intent.to.credited.currency.toUpperCase() as Currency
+        const failure =
+          next_action?.type === 'handle_failure'
+            ? next_action.handle_failure.failure_reason
+            : null
+        const reason = p?.status_details[p.status]?.reason
+        const canCancel =
+          p?.cancelable ||
+          intent.status === 'requires_action' ||
+          intent.status === 'pending'
+        return `<article><div class="bar"><strong>${escape(intent.description)}</strong><span class="badge ${status}">${t[status]}</span></div>
+ <small><code>${id} · PayoutIntent: ${intent.status}${failure ? ' · ' + escape(failure) : ''}</code></small>
+ <b>${cash(intent.from.debited.value)} → ${cash(intent.to.credited.value, c)}</b>
+ <small>${t.perPayment} ${cash(feeOf(intent))}${reason ? ' · ' + t[reason as keyof typeof t] : ''}</small>
+ ${
+   p
+     ? `<small>${t.arrival} · ${date(p.expected_arrival_date)}</small>
  <ol class="timeline">${timeline(p)
    .map(
      ({ status, at }) =>
        `<li>${t[status]}<time datetime="${at}">${new Date(at).toLocaleTimeString(locale(), { hourCycle: 'h23' })}</time></li>`,
    )
-   .join('')}</ol>
- ${p.cancelable ? button('cancel' + p.id, t.cancel, 'cancel') : ''}
- <details id="json${p.id}" ${opened.has('json' + p.id) ? 'open' : ''}><summary id="toggle${p.id}">${p.id.slice(0, 9)}…${p.id.slice(-4)} · JSON</summary><pre>${escape(JSON.stringify(p, null, 2))}</pre></details></article>`
+   .join('')}</ol>`
+     : ''
+ }
+ ${failure ? button('retry' + id, t.retry) : ''}
+ ${canCancel ? button('cancel' + id, t.cancel, 'cancel') : ''}
+ <details id="json${id}" ${opened.has('json' + id) ? 'open' : ''}><summary id="toggle${id}">PayoutIntent${p ? ' · OutboundPayment' : ''} · JSON</summary><pre>${escape(JSON.stringify(intent, null, 2))}</pre>${p ? `<pre>${escape(JSON.stringify(p, null, 2))}</pre>` : ''}</details></article>`
       })
       .join('') || `<small>${t.none}</small>`)
   el('speed').onclick = () => {
@@ -293,26 +306,47 @@ function historyPanels() {
     speed = 1
     includeReturn = true
     demoPrepared = false
-    fees.clear()
     selected.clear()
     select(0)
     render()
     el('reset').focus()
   }
-  for (const p of engine.payments)
-    if (p.cancelable)
-      el('cancel' + p.id).onclick = () => {
-        engine.cancel(p.id)
+  for (const intent of engine.intents) {
+    const { id } = intent
+    const cancel = el('cancel' + id)
+    if (cancel)
+      cancel.onclick = () => {
+        engine.cancelPayoutIntent(id)
         historyPanels()
         announce(t.canceled)
-        el('toggle' + p.id).focus()
+        el('toggle' + id).focus()
       }
+    const retry = el('retry' + id)
+    if (retry)
+      retry.onclick = () => {
+        try {
+          if (Date.parse(intent.fx_quote.lock_expires_at) <= engine.now)
+            engine.refreshFxQuote(id)
+          engine.confirmPayoutIntent(id)
+          historyPanels()
+          announce(t.processing)
+          el('toggle' + id).focus()
+        } catch (error) {
+          const message =
+            error instanceof Error && error.message === 'insufficient'
+              ? t.insufficient
+              : t.invalid
+          el('errors').textContent = message
+          announce(message)
+        }
+      }
+  }
   el('events').innerHTML =
     `<h2>${t.events}</h2><div>` +
     (engine.events
       .map(
         (e) =>
-          `<article><small>${new Date(e.created).toLocaleTimeString(locale())} · ${e.id}</small><code>${e.type.replaceAll('.', '.<wbr>')}</code></article>`,
+          `<article><small>${new Date(e.created).toLocaleTimeString(locale())} · ${e.id} · ${e.related_object.id}</small><code>${e.type.replaceAll('.', '.<wbr>')}</code></article>`,
       )
       .join('') || `<small>${t.quiet}</small>`) +
     '</div>'
@@ -416,20 +450,32 @@ render()
 let last = performance.now()
 setInterval(() => {
   const now = performance.now(),
-    before = engine.events.length
+    before = engine.events.length,
+    previousTime = engine.now
   engine.tick(engine.now + Math.round((now - last) * speed))
   last = now
-  if (engine.events.length !== before) {
-    historyPanels()
-    announce(
-      engine.payments
-        .map(
-          (p) =>
-            p.description +
-            ' · ' +
-            (p.status_details.processing ? t.under_review : t[p.status]),
-        )
-        .join(', '),
+  if (engine.events.length === before) {
+    if (
+      engine.intents.some((i) => {
+        const expiry = Date.parse(i.fx_quote.lock_expires_at)
+        return expiry > previousTime && expiry <= engine.now
+      })
     )
+      historyPanels()
+    return
   }
+  historyPanels()
+  announce(
+    engine.payments
+      .filter((p) =>
+        engine.intents.some((i) => i.latest_payout.outbound_payment === p.id),
+      )
+      .map(
+        (p) =>
+          p.description +
+          ' · ' +
+          (p.status_details.processing ? t.under_review : t[p.status]),
+      )
+      .join(', '),
+  )
 }, 250)

@@ -1,14 +1,14 @@
-import type { OutboundPayment, Status } from './types'
+import type { OutboundPayment, PayoutIntent, Status } from './types'
 
-export function paymentTotals(
-  payments: OutboundPayment[],
-  fees: Map<string, number>,
-) {
+export const feeOf = (intent: PayoutIntent) =>
+  intent.estimated_fees.reduce((sum, fee) => sum + fee.amount.value, 0)
+
+export function paymentTotals(intents: PayoutIntent[]) {
   const totals = { processing: 0, posted: 0, paid: 0, fees: 0 }
-  for (const p of payments) {
+  for (const p of intents) {
     if (p.status === 'processing') totals.processing++
     if (p.status !== 'posted') continue
-    const fee = fees.get(p.id) ?? 0
+    const fee = feeOf(p)
     totals.posted++
     totals.paid += p.from.debited.value - fee
     totals.fees += fee
